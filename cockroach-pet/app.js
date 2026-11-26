@@ -283,8 +283,10 @@ function layout() {
   Object.assign(dims, { w, h, pw, ph, mx: Math.max(36, (w - pw * .55) / 2), my: Math.max(24, (h - ph * .6) / 2) });
   setPose(pose, false, true);
 }
-function setPose(p, fast, instant) {
-  pose = { dx: clamp(p.dx, -dims.mx, dims.mx), dy: clamp(p.dy, -dims.my - 8, dims.my + 6), rot: p.rot, s: p.s };
+function setPose(p, fast, instant, unbounded) {
+  const mx = unbounded ? dims.w * .85 : dims.mx;
+  const my = unbounded ? dims.h * .7 : dims.my;
+  pose = { dx: clamp(p.dx, -mx, mx), dy: clamp(p.dy, -my - 8, my + 6), rot: p.rot, s: p.s };
   petPos.classList.toggle('fast', !!fast && fast !== 'dart');
   petPos.classList.toggle('dart', fast === 'dart');
   if (instant) { petPos.style.transition = petRot.style.transition = 'none'; }
@@ -295,18 +297,29 @@ function setPose(p, fast, instant) {
 function walkFor(ms) { pet.classList.add('walk'); clearTimeout(walkFor.t); walkFor.t = setTimeout(() => pet.classList.remove('walk', 'scurry'), ms); }
 function wander() {
   const now = performance.now();
-  if (now > annoyedUntil && now > eatingUntil && !drag && !feedBusy) {
+  if (scene === 'idle' && now > annoyedUntil && now > eatingUntil && !drag && !feedBusy) {
     const kind = Math.random();
     const ndx = clamp(pose.dx + rand(-70, 70), -dims.mx * .55, dims.mx * .55);
     const ndy = clamp(pose.dy + rand(-28, 28), -dims.my * .45, dims.my * .45);
     let rot = Math.atan2(ndy - pose.dy, ndx - pose.dx) * 180 / Math.PI - 35;
     while (rot > 180) rot -= 360;
     while (rot < -180) rot += 360;
-    rot = clamp(rot, -22, 22);
+    rot = clamp(rot, -28, 28);
     const next = { dx: ndx, dy: ndy, rot, s: 1 };
-    if (kind < 0.28) {
-      setPose({ dx: pose.dx, dy: pose.dy, rot: pose.rot + rand(-5, 5), s: 1 }, false);
-    } else if (kind < 0.72) {
+    if (kind < 0.16) {
+      setPose({ dx: pose.dx, dy: pose.dy, rot: clamp(pose.rot + rand(-16, 16), -28, 28), s: 1 }, false);
+      const g = $('viewClose'); if (g) anim(g, 'tw', 450);
+    } else if (kind < 0.28) {
+      pet.classList.add('shiver');
+      clearTimeout(wander.shivT);
+      wander.shivT = setTimeout(() => pet.classList.remove('shiver'), 500);
+    } else if (kind < 0.40) {
+      const g = $('viewClose'); if (g) anim(g, 'tw', 500);
+    } else if (kind < 0.52 && S.happy >= 72) {
+      wiggle(900); happyFace(900); pet.classList.add('joy');
+      clearTimeout(wander.joyT);
+      wander.joyT = setTimeout(() => pet.classList.remove('joy', 'wiggle'), 900);
+    } else if (kind < 0.82) {
       setPose(next, false);
       walkFor(2400);
     } else {
@@ -316,7 +329,155 @@ function wander() {
       wander.dartT = setTimeout(() => pet.classList.remove('scurry', 'walk'), 320);
     }
   }
-  setTimeout(wander, rand(2600, 5800));
+  setTimeout(wander, rand(2200, 5200));
+}
+
+/* ---------- flip / flee / idle ---------- */
+let scene = 'idle';
+let sceneT = [];
+let lastInteract = performance.now();
+let nextIdleAt = lastInteract + rand(8000, 12000);
+let fleeDir = { x: 1, y: -1 };
+const later = (ms, fn) => { const t = setTimeout(fn, ms); sceneT.push(t); return t; };
+const clearSceneT = () => { sceneT.forEach(clearTimeout); sceneT = []; };
+function touchClock() {
+  lastInteract = performance.now();
+  nextIdleAt = lastInteract + rand(8000, 12000);
+}
+function hidePeek() {
+  const m = $('peekMini');
+  if (m) { m.classList.remove('show'); m.style.opacity = ''; m.style.left = ''; m.style.top = ''; }
+}
+function showPeek(dir) {
+  const m = $('peekMini'); if (!m) return;
+  const w = stage.clientWidth, h = stage.clientHeight;
+  const left = dir.x < 0 ? 18 : w - 18;
+  const top = clamp(h * (dir.y < 0 ? .18 : .78), 28, h - 28);
+  m.style.left = left + 'px'; m.style.top = top + 'px';
+  m.classList.add('show');
+}
+function cancelScene(toCenter) {
+  clearSceneT(); hidePeek();
+  scene = 'idle';
+  pet.classList.remove('topdown', 'flipped', 'tumbling', 'righting', 'fleeing', 'gone', 'scurry', 'walk', 'annoyed', 'shiver', 'petting', 'head', 'back');
+  if (toCenter) setPose({ dx: 0, dy: 0, rot: 0, s: 1 }, true);
+  annoyedUntil = 0;
+  touchClock();
+}
+function startFlipFlee(reason, cx, cy) {
+  if (scene !== 'idle') return;
+  touchClock();
+  nextIdleAt = performance.now() + 20000;
+  scene = 'flipped';
+  annoyedUntil = performance.now() + 7000;
+  irr = 0; streakMs = 0; warned = false; longWarned = false; combo = 0;
+  if (drag) drag.acc = 0;
+  if (reason !== 'idle') addHappy(-4);
+  clearTimeout(wander.dartT); clearTimeout(walkFor.t); clearTimeout(wander.shivT); clearTimeout(wander.joyT);
+  pet.classList.remove('happy', 'wiggle', 'walk', 'scurry', 'joy', 'eating', 'petting', 'shiver', 'head', 'back');
+  lean(0, 0);
+  const r = petRect();
+  const x = cx ?? (r.left + r.width / 2);
+  if (reason === 'fast') {
+    bubble('💢 너무 빨라!', x, r.top + 30, true);
+    setMood('앗, 너무 빨라요! 뒤집혔어요!', 'angry', 4200, true);
+  } else if (reason === 'long') {
+    bubble('💢 이제 그만!', x, r.top + 30, true);
+    setMood('너무 오래 만졌어요… 뒤집혔어요', 'angry', 4200, true);
+  } else {
+    bubble('으앗! 넘어졌다!', x, r.top + 30, true);
+    setMood('심심해서… 으앗, 뒤집혔어요!', 'meh', 4200, true);
+  }
+  sfx.annoy();
+  pet.classList.add('topdown', 'tumbling');
+  if (reason !== 'idle') pet.classList.add('annoyed');
+  later(350, () => {
+    pet.classList.remove('tumbling');
+    pet.classList.add('flipped');
+    bubble('다리 허우적!', x, r.top + 20, true);
+  });
+  later(1400, () => {
+    scene = 'righting';
+    pet.classList.remove('flipped');
+    pet.classList.add('righting');
+    bubble('휙!', x, r.top + 24);
+    sfx.tap();
+  });
+  later(1800, () => {
+    scene = 'fleeing';
+    pet.classList.remove('righting');
+    pet.classList.add('scurry', 'walk', 'fleeing');
+    bubble(reason === 'idle' ? '잠깐 숨어요!' : '도망가요~', x, r.top + 24, reason !== 'idle');
+    const awayX = (cx != null && cx < r.left + r.width / 2) ? 1 : -1;
+    const awayY = pick([-1, 1]);
+    fleeDir = { x: awayX, y: awayY };
+    setPose({ dx: awayX * dims.w * .7, dy: awayY * dims.h * .45, rot: awayX * rand(20, 40), s: .42 }, 'dart', false, true);
+  });
+  later(2450, () => {
+    scene = 'gone';
+    pet.classList.add('gone');
+  });
+  later(3200, () => {
+    scene = 'peek';
+    showPeek(fleeDir);
+    const m = $('peekMini');
+    if (m) {
+      const pr = m.getBoundingClientRect();
+      bubble('아직이야…?', pr.left + pr.width / 2, pr.top);
+    }
+    setMood('구석에서 눈만 내밀고 있어요', 'meh', 2000);
+  });
+  later(4400, () => {
+    hidePeek();
+    scene = 'returning';
+    pet.classList.remove('gone');
+    pet.classList.add('scurry', 'walk', 'topdown');
+    setPose({ dx: rand(-40, 40), dy: rand(-18, 18), rot: 0, s: 1 }, false);
+  });
+  later(5300, () => {
+    pet.classList.remove('scurry', 'walk', 'topdown', 'fleeing', 'tumbling', 'righting', 'flipped', 'annoyed', 'gone');
+    scene = 'idle';
+    annoyedUntil = 0;
+    setMood(reason === 'idle' ? '다시 왔어요. 쓰담쓰담 해 주세요!' : '휴~ 이제 괜찮아요. 살살 해주세요', 'happy', 2600);
+    touchClock();
+    render();
+  });
+  render();
+}
+function holdScene(phase) {
+  clearSceneT(); hidePeek();
+  fx.querySelectorAll('.bub').forEach(e => e.remove());
+  pet.classList.remove('topdown', 'flipped', 'tumbling', 'righting', 'fleeing', 'gone', 'scurry', 'walk', 'petting', 'wiggle', 'happy', 'shiver', 'head', 'back', 'joy', 'annoyed', 'hold-flip', 'hold-right');
+  layout();
+  const r = () => petRect();
+  if (phase === 'flipped') {
+    scene = 'flipped';
+    pet.classList.add('topdown', 'flipped', 'hold-flip');
+    setPose({ dx: 0, dy: 0, rot: 0, s: 1 }, true, true);
+    setMood('으앗, 뒤집혔어요!', 'angry', 8000, true);
+    bubble('다리 허우적!', r().left + r().width / 2, r().top + 20, true);
+  } else if (phase === 'righting') {
+    scene = 'righting';
+    pet.classList.add('topdown', 'righting', 'hold-right');
+    setPose({ dx: 0, dy: 4, rot: 0, s: 1 }, true, true);
+    setMood('휙! 다시 일어났어요', 'meh', 8000);
+    bubble('휙!', r().left + r().width / 2, r().top + 24);
+  } else if (phase === 'fleeing') {
+    scene = 'fleeing';
+    pet.classList.add('topdown', 'scurry', 'walk', 'fleeing');
+    setPose({ dx: dims.mx * .85, dy: -dims.my * .55, rot: 32, s: .42 }, true, true, true);
+    setMood('도망가요~', 'angry', 8000, true);
+    bubble('도망가요~', r().left + r().width / 2, r().top + 20, true);
+  } else if (phase === 'petting') {
+    scene = 'idle';
+    pet.classList.add('petting', 'wiggle', 'happy', 'head');
+    setPose({ dx: 0, dy: 0, rot: 0, s: 1 }, true, true);
+    setMood('더듬이가 살랑살랑!', 'joy', 8000);
+  } else {
+    scene = 'idle';
+    setPose({ dx: 0, dy: 0, rot: 0, s: 1 }, true, true);
+    setMood('기분이 좋아요!', 'happy', 8000);
+  }
 }
 
 /* ---------- petting ---------- */
@@ -326,24 +487,26 @@ const hitEl = (x, y) => document.elementFromPoint(x, y);
 const overPet = (x, y) => { const e = hitEl(x, y); return !!(e && e.closest && e.closest('#pet')); };
 const isHead = el => !!(el && el.classList && el.classList.contains('hit-head'));
 
-const HEAD_MSG = ['머리가 간질간질해요!', '더듬이도 좋아해요~', '헤헤, 이마 쓰담 좋아!'];
-const BACK_MSG = ['등이 시원해요~', '꾹꾹 좋아요!', '몸이 말랑말랑해졌어요'];
+const HEAD_MSG = ['머리가 간질간질해요!', '더듬이도 좋아해요~', '헤헤, 이마 쓰담 좋아!', '더듬이가 살랑살랑!'];
+const BACK_MSG = ['등이 시원해요~', '꾹꾹 좋아요!', '몸이 말랑말랑해졌어요', '다리가 간질간질!'];
 function happyFace(ms = 700) { pet.classList.add('happy'); clearTimeout(happyFace.t); happyFace.t = setTimeout(() => pet.classList.remove('happy'), ms); }
 function wiggle(ms = 500) { pet.classList.add('wiggle'); clearTimeout(wiggle.t); wiggle.t = setTimeout(() => pet.classList.remove('wiggle'), ms); }
 
 stage.addEventListener('pointerdown', e => {
   if (e.target.closest('.sound')) return;
   hintEl.classList.add('hide');
+  touchClock();
   const t = hitEl(e.clientX, e.clientY);
   const on = !!(t && t.closest && t.closest('#pet'));
   drag = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), on, acc: 0, ema: 0 };
   try { stage.setPointerCapture(e.pointerId); } catch (err) {}
   if (!on) return;
   const now = performance.now();
-  if (now < annoyedUntil) { bubble('…!', e.clientX, petRect().top + 20, true); setMood('아직 삐쳐 있어요…', 'angry', 1500, true); return; }
+  if (scene !== 'idle' || now < annoyedUntil) { bubble('…!', e.clientX, petRect().top + 20, true); setMood(scene === 'idle' ? '아직 삐쳐 있어요…' : '지금은 조금 바빠요!', scene === 'idle' ? 'angry' : 'meh', 1500, true); return; }
   if (now - tapT < 350) return; tapT = now;
   const head = isHead(t);
-  squish(false); wiggle(600); happyFace(head ? 1100 : 600); sfx.tap();
+  pet.classList.add('petting'); pet.classList.toggle('head', head); pet.classList.toggle('back', !head);
+  squish(false); wiggle(700); happyFace(head ? 1100 : 700); sfx.tap();
   if (head) {
     particles('heart', e.clientX, e.clientY - 10, 6, 50);
     setMood(pick(HEAD_MSG), 'joy', 1800); addHappy(1.2); addXp(2);
@@ -362,7 +525,9 @@ stage.addEventListener('pointermove', e => {
   drag.x = e.clientX; drag.y = e.clientY; drag.t = now;
   if (d < .5) return;
   if (!overPet(e.clientX, e.clientY)) { lean(0, 0); return; }
-  if (now < annoyedUntil) return;
+  if (scene !== 'idle' || now < annoyedUntil) return;
+  pet.classList.add('petting');
+  pet.classList.toggle('shiver', drag.ema > 1.45);
   // gap > 1.5s resets the "long petting" streak
   if (now - lastMoveT > 1500) { streakMs = 0; longWarned = false; }
   streakMs += Math.min(dt, 200); lastMoveT = now;
@@ -381,7 +546,7 @@ stage.addEventListener('pointermove', e => {
 const endDrag = e => {
   if (!drag || (e && e.pointerId !== drag.id)) return;
   drag = null; lean(0, 0);
-  clearTimeout(calmT); calmT = setTimeout(() => { pet.classList.remove('wiggle', 'happy'); }, 500);
+  clearTimeout(calmT); calmT = setTimeout(() => { pet.classList.remove('wiggle', 'happy', 'petting', 'head', 'back', 'shiver'); }, 500);
 };
 stage.addEventListener('pointerup', endDrag);
 stage.addEventListener('pointercancel', endDrag);
@@ -403,25 +568,10 @@ function stroke(e, head) {
   render();
 }
 
-function annoy(reason, cx, cy) {
-  const now = performance.now();
-  annoyedUntil = now + 4600; irr = 0; streakMs = 0; warned = false; combo = 0; drag && (drag.acc = 0);
-  addHappy(-4);
-  clearTimeout(wander.dartT); clearTimeout(walkFor.t);
-  pet.classList.remove('happy', 'wiggle'); pet.classList.add('annoyed', 'scurry', 'walk');
-  const r = petRect();
-  bubble(reason === 'fast' ? '💢 너무 빨라!' : '💢 이제 그만!', cx, r.top + 30, true);
-  setMood(reason === 'fast' ? '앗, 너무 빨라요! 도망가요~' : '너무 오래 만졌어요… 쉴래요', 'angry', 4400, true);
-  sfx.annoy();
-  const awayX = cx < r.left + r.width / 2 ? 1 : -1;
-  setPose({ dx: awayX * dims.mx * .75, dy: pick([-1, 1]) * dims.my * .85, rot: awayX * rand(18, 30), s: .9 }, 'dart');
-  setTimeout(() => pet.classList.remove('scurry'), 900);
-  setTimeout(() => { if (performance.now() >= annoyedUntil - 1500) { setPose({ dx: pose.dx * .4, dy: pose.dy * .3, rot: 0, s: 1 }, false); } }, 2800);
-  render();
-}
+function annoy(reason, cx, cy) { startFlipFlee(reason, cx, cy); }
 setInterval(() => {
   const now = performance.now();
-  if (pet.classList.contains('annoyed') && now >= annoyedUntil) {
+  if (scene === 'idle' && pet.classList.contains('annoyed') && now >= annoyedUntil) {
     pet.classList.remove('annoyed', 'walk');
     setMood('휴~ 이제 괜찮아요. 살살 해주세요', 'happy', 2600);
     setPose({ dx: 0, dy: 0, rot: 0, s: 1 }, false);
@@ -431,6 +581,7 @@ setInterval(() => {
 /* ---------- feeding ---------- */
 let feedBusy = 0;
 function feed(id, from) {
+  touchClock();
   const s = SNACKS.find(x => x.id === id);
   if (!s) return;
   if (!s.inf && S.snacks[id] <= 0) {
@@ -458,7 +609,9 @@ function feed(id, from) {
 }
 function eat(s) {
   const now = performance.now();
+  cancelScene(false);
   annoyedUntil = 0; pet.classList.remove('annoyed', 'scurry');
+  touchClock();
   eatingUntil = now + 1500;
   pet.classList.add('eating'); clearTimeout(eat.t); eat.t = setTimeout(() => { pet.classList.remove('eating'); pet.classList.add('happy'); setTimeout(() => pet.classList.remove('happy'), 900); }, 1500);
   const full = S.happy >= 99;
@@ -512,13 +665,15 @@ $('btnCute').addEventListener('click', () => {
   bubble('꺄~ 귀여워! +10', cx, r.top + 35);
   setMood(pick(['세상에서 제일 행복해요!', '귀엽다니 부끄러워요~']), 'joy', 2800);
   sfx.pet(); setTimeout(sfx.pet, 120); setTimeout(sfx.coin, 260);
+  cancelScene(false);
   annoyedUntil = 0; pet.classList.remove('annoyed', 'scurry');
-  hintEl.classList.add('hide'); render();
+  pet.classList.add('petting', 'wiggle');
+  hintEl.classList.add('hide'); touchClock(); render();
 });
 $('btnPet').addEventListener('click', () => {
   hintEl.classList.remove('hide'); hintEl.textContent = '바퀴벌레를 손가락으로 살살 문질러 보세요';
   setTimeout(() => hintEl.classList.add('hide'), 4000);
-  setMood('쓰담쓰담 모드! 문질러 주세요', 'happy', 2200); wiggle(800); sfx.tap();
+  setMood('쓰담쓰담 모드! 문질러 주세요', 'happy', 2200); wiggle(800); pet.classList.add('petting'); setTimeout(() => pet.classList.remove('petting'), 800); sfx.tap(); touchClock();
 });
 $('coinPlus').addEventListener('click', () => {
   const now = Date.now(), left = Math.ceil((S.lastFree + 60000 - now) / 1000);
@@ -569,7 +724,7 @@ $('swatches').addEventListener('click', e => {
   const i = +b.dataset.i, c = COLORS[i];
   if (S.owned.includes(i)) {
     if (S.color === i) { toast(`지금 ${c.n} 색이에요`); return; }
-    S.color = i; applyColor(); renderSwatches(); anim(petSquish, 'hop', 520); sfx.tap();
+    S.color = i; applyColor(); renderSwatches(); anim(petSquish, 'hop', 520); sfx.tap(); touchClock();
     setMood(`${c.n} 색 멋져요!`, 'joy', 2200); render(); return;
   }
   const need = c.price - S.coins;
@@ -587,7 +742,7 @@ $('swatches').addEventListener('click', e => {
 });
 
 $('btnHome').addEventListener('click', () => {
-  setPose({ dx: 0, dy: 0, rot: 0, s: 1 }, true); irr = 0; annoyedUntil = 0; pet.classList.remove('annoyed', 'scurry');
+  cancelScene(true); irr = 0; annoyedUntil = 0; pet.classList.remove('annoyed', 'scurry');
   $('swatches').scrollTo({ left: 0, behavior: 'smooth' }); closeLvUp();
   showStats();
 });
@@ -602,7 +757,7 @@ function showStats() {
     if (act === 'sound') { S.sound = !S.sound; render(); if (S.sound) sfx.coin(); return showStats(); }
     if (act === 'reset') {
       openSheet(`<h3>처음부터 다시 시작할까요?</h3><p>레벨, 코인, 색상, 이름이 모두 초기화돼요.</p><div class="btns"><button data-act="cancel">취소</button><button class="danger" data-act="yes">초기화</button></div>`, a2 => {
-        if (a2 === 'yes') { try { localStorage.removeItem(KEY); } catch (e) {} S = defaults(); closeSheet(); applyColor(); renderSwatches(); renderSnacks(); render(); toast('새 바퀴벌레와 시작해요!'); }
+        if (a2 === 'yes') { try { localStorage.removeItem(KEY); } catch (e) {} S = defaults(); cancelScene(true); closeSheet(); applyColor(); renderSwatches(); renderSnacks(); render(); toast('새 바퀴벌레와 시작해요!'); }
         else showStats();
       });
     }
@@ -627,8 +782,16 @@ setInterval(() => {
 }, 1000);
 setInterval(() => { if (dirty) save(); }, 2500);
 setInterval(() => {
-  if (Math.random() < .55) { const g = pet.querySelector('.body'); anim(g, 'tw', 420); }
+  if (scene !== 'idle' || drag || feedBusy) return;
+  if (Math.random() < .55) { const g = $('viewClose'); if (g) anim(g, 'tw', 420); }
 }, 2300);
+setInterval(() => {
+  if (scene !== 'idle') return;
+  if (document.hidden) return;
+  if (feedBusy || drag) return;
+  if (!$('lvUp').hidden || !$('sheetWrap').hidden) return;
+  if (performance.now() >= nextIdleAt) startFlipFlee('idle');
+}, 400);
 document.addEventListener('visibilitychange', () => { if (document.hidden) save(); });
 addEventListener('pagehide', save);
 addEventListener('resize', layout);
@@ -638,5 +801,12 @@ document.addEventListener('contextmenu', e => e.preventDefault());
 buildLeaves(); applyColor(); renderSwatches(); renderSnacks(); layout(); render(); refreshMood();
 setTimeout(wander, 3000);
 setTimeout(() => hintEl.classList.add('hide'), 9000);
-window.__roach = { get state() { return S; }, get pose() { return pose; } };
+window.__roach = {
+  get state() { return S; },
+  get pose() { return pose; },
+  get scene() { return scene; },
+  flip: (reason) => startFlipFlee(reason || 'idle'),
+  hold: (phase) => holdScene(phase || 'normal'),
+  touchClock,
+};
 })();
